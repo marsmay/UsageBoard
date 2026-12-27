@@ -77,8 +77,8 @@ PLAN_BADGE_COLOR = {
 # usages 键 → (项目 id, 文案键)，按展示顺序排列。
 USAGES = [
     ("limit_5h", "kimi-5h", "usage_5h"),
-    ("limit_month_total", "kimi-month-total", "usage_month_total"),
     ("limit_month_code", "kimi-month-code", "usage_month_code"),
+    ("limit_month_total", "kimi-month-total", "usage_month_total"),
 ]
 
 TRANSLATIONS = {

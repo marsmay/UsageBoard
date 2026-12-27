@@ -85,7 +85,7 @@ Per-plugin notes:
 - **Codex**: `AUTH_FILE` (default `~/.codex/auth.json`) and `DATA_DIR` (default `~/.codex`) are independent — changing the stats directory does not change the authentication path. Lists the account's currently usable rate-limit reset cards, fetched alongside usage to reduce missing cards caused by network latency; query failures never affect quota display. `STAT_PERIOD` as above.
 - **DeepSeek**: `LIMIT` sets the displayed balance cap; the progress bar is colored by the balance-to-limit ratio.
 - **Command Code**: 5-hour and weekly usage come from subscription windows. The monthly cap is estimated as twice the weekly cap; monthly usage is that cap minus the subscription balance, excluding top-ups. The monthly item is omitted without a valid weekly cap.
-- **Kimi**: queries 5-hour usage, monthly total usage, and monthly Code usage, shown as percentages; items without a valid ratio are omitted. Select the subscription plan manually — Go / Plus / Pro / Max (gray / indigo / blue / orange badges; defaults to Go). The plugin does not infer membership level from usage responses; the badge is omitted when the plan is unset or invalid.
+- **Kimi**: queries 5-hour usage, monthly Code usage, and monthly total usage, shown as percentages; items without a valid ratio are omitted. Select the subscription plan manually — Go / Plus / Pro / Max (gray / indigo / blue / orange badges; defaults to Go). The plugin does not infer membership level from usage responses; the badge is omitted when the plan is unset or invalid.
 
 ### Local Statistics and Claude Classifiers
 

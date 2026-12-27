@@ -151,28 +151,28 @@ class TestBuildItems(unittest.TestCase):
     def test_parses_three_usages_in_order(self):
         items = plugin.build_items(FAKE_USAGE, "zh-Hans", translate())
         self.assertEqual([item["id"] for item in items],
-                         ["kimi-5h", "kimi-month-total", "kimi-month-code"])
+                         ["kimi-5h", "kimi-month-code", "kimi-month-total"])
         self.assertEqual([item["name"] for item in items],
-                         ["5 小时用量", "月总用量", "月 Code 用量"])
+                         ["5 小时用量", "月 Code 用量", "月总用量"])
 
-        window, month_total, month_code = items
+        window, month_code, month_total = items
         # used_ratio 0.01 → 1%：normal，blue
         self.assertEqual(window["used"], 1)
         self.assertEqual(window["resetAt"], "2026-07-17T19:16:52Z")
         self.assertEqual(window["status"], "normal")
         self.assertEqual(window["color"], "blue")
 
-        # used_ratio 0.6 → 60%：normal，yellow
-        self.assertEqual(month_total["used"], 60)
-        self.assertEqual(month_total["resetAt"], "2026-08-01T00:00:00Z")
-        self.assertEqual(month_total["status"], "normal")
-        self.assertEqual(month_total["color"], "yellow")
-
         # used_ratio 0.95 → 95%：critical，red；未提供 reset_time 时省略
         self.assertEqual(month_code["used"], 95)
         self.assertIsNone(month_code["resetAt"])
         self.assertEqual(month_code["status"], "critical")
         self.assertEqual(month_code["color"], "red")
+
+        # used_ratio 0.6 → 60%：normal，yellow
+        self.assertEqual(month_total["used"], 60)
+        self.assertEqual(month_total["resetAt"], "2026-08-01T00:00:00Z")
+        self.assertEqual(month_total["status"], "normal")
+        self.assertEqual(month_total["color"], "yellow")
 
         for item in items:
             self.assertEqual(item["limit"], 100)
@@ -181,7 +181,7 @@ class TestBuildItems(unittest.TestCase):
     def test_english_labels(self):
         items = plugin.build_items(FAKE_USAGE, "en", translate())
         self.assertEqual([item["name"] for item in items],
-                         ["5-hour usage", "Monthly total usage", "Monthly Code usage"])
+                         ["5-hour usage", "Monthly Code usage", "Monthly total usage"])
 
     def test_ignores_limit_7d(self):
         # 响应中的 limit_7d 不在展示范围内。
