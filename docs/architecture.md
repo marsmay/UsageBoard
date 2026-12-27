@@ -150,7 +150,7 @@ Command Code 使用 API Key 查询 `/alpha/billing/credits` 的 `windowLimits.fi
 
 `PluginMetadataParser` 读取 UTF-8 文件，仅扫描前 80 行。`UsageBoardPlugin:` 和结束标记 `/UsageBoardPlugin` 及整个 JSON 注释块都必须在此范围内。无效或未闭合的块不产生 metadata。
 
-Kimi 提供 PLAN choice：Go / Plus / Pro / Max，设置默认 Go，徽标依次使用 gray / indigo / blue / orange；套餐仅来自手动配置，未配置或值无效时省略徽标，不解析用量响应中的 `user.membership.level`，不根据额度或钱包 subscriptionId 猜测等级。Kimi 对无法确认时区的可选重置时间返回 null，不猜测 UTC；MiniMax 保持缺失 base_resp 的既有兼容行为，但显式 null 或其他非对象值返回解析失败；Claude 的空套餐字段回退配置值，再回退 pro。
+Kimi 读取 `/usages` 响应的 `usages.limit_5h` / `limit_month_total` / `limit_month_code`，依次展示 5 小时用量、月总用量、月 Code 用量；每项只有 0…1 的 `used_ratio` 与可选 `reset_time`，按百分制输出（used 为百分比、limit 为 100，比例钳制到 0…1），`used_ratio` 缺失或非有限数时省略该项，不展示 `limit_7d`，也不再读取旧版 `limits` / `usage`。Kimi 提供 PLAN choice：Go / Plus / Pro / Max，设置默认 Go，徽标依次使用 gray / indigo / blue / orange；套餐仅来自手动配置，未配置或值无效时省略徽标，不解析用量响应中的 `user.membership.level`，不根据额度或钱包 subscriptionId 猜测等级。Kimi 对无法确认时区的可选重置时间返回 null，不猜测 UTC；MiniMax 保持缺失 base_resp 的既有兼容行为，但显式 null 或其他非对象值返回解析失败；Claude 的空套餐字段回退配置值，再回退 pro。
 
 元数据参数支持 string、secret、integer、boolean、choice、directory、file。展示字段通过 `field@zh-Hans` / `field@en` 提供翻译，缺失或为空时回退基础字段。用量项目名称和错误文本由插件按语言参数直接返回，不从 metadata 翻译。
 

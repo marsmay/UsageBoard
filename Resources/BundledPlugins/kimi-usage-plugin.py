@@ -41,6 +41,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 from datetime import datetime
@@ -49,15 +50,14 @@ from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from _common import (  # noqa: E402
     app_language,
-    color_for,
+    color_for_pct,
     failure,
     fetch_json,
     make_translator,
-    numeric,
     parse_usageboard_params,
     require_api_key,
     run_query,
-    status_for,
+    status_for_pct,
     success,
 )
 
@@ -74,40 +74,32 @@ PLAN_BADGE_COLOR = {
     "Max": "orange",
 }
 
+# usages 键 → (项目 id, 文案键)，按展示顺序排列。
+USAGES = [
+    ("limit_5h", "kimi-5h", "usage_5h"),
+    ("limit_month_total", "kimi-month-total", "usage_month_total"),
+    ("limit_month_code", "kimi-month-code", "usage_month_code"),
+]
+
 TRANSLATIONS = {
-    "window_quota":  {"zh-Hans": "{period}用量", "en": "{period} usage"},
-    "weekly_quota":  {"zh-Hans": "周用量",       "en": "Weekly usage"},
+    "usage_5h":          {"zh-Hans": "5 小时用量",    "en": "5-hour usage"},
+    "usage_month_total": {"zh-Hans": "月总用量",      "en": "Monthly total usage"},
+    "usage_month_code":  {"zh-Hans": "月 Code 用量",  "en": "Monthly Code usage"},
     "no_quota_items": {"zh-Hans": "未获取到配额数据", "en": "No quota data found."},
 }
 
 
-def window_minutes(duration: float, time_unit: Any) -> float:
-    """Normalize a window duration to minutes based on its timeUnit."""
-    if time_unit == "TIME_UNIT_HOUR":
-        return duration * 60
-    if time_unit == "TIME_UNIT_SECOND":
-        return duration / 60
-    return duration  # TIME_UNIT_MINUTE or unspecified
-
-
-def window_period(minutes: float, language: str) -> str:
-    """Human-readable window length, e.g. "5 小时" / "5 hours"."""
-    if minutes >= 60:
-        value = max(int(round(minutes / 60)), 1)
-        unit = "小时" if language != "en" else "hours"
-    else:
-        value = max(int(minutes), 1)
-        unit = "分钟" if language != "en" else "min"
-    return f"{value} {unit}"
-
-
-def used_total(detail: dict[str, Any]) -> tuple[float, float]:
-    """Prefer an explicit `used` field; fall back to limit - remaining."""
-    total = numeric(detail.get("limit"))
-    # 服务端显式 "used": null 时不遮蔽回退计算（numeric(None) 会得 0）。
-    if detail.get("used") is not None:
-        return numeric(detail.get("used")), total
-    return max(total - numeric(detail.get("remaining")), 0), total
+def used_ratio(raw: Any) -> float | None:
+    """Return a clamped 0…1 `used_ratio`, or None when absent or invalid so the entry is skipped (a real 0 is valid)."""
+    if not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        ratio = float(raw)
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(ratio):
+        return None
+    return min(max(ratio, 0.0), 1.0)
 
 
 def parse_reset_time(value: Any) -> str | None:
@@ -133,50 +125,30 @@ def fetch_usage(api_key: str) -> dict[str, Any]:
 
 
 def build_items(payload: dict[str, Any], language: str, translate: Any) -> list[dict[str, Any]]:
+    usages = payload.get("usages")
+    if not isinstance(usages, dict):
+        return []
+
     items: list[dict[str, Any]] = []
-
-    # 5-hour rolling windows (shown first)
-    limits = payload.get("limits")
-    if isinstance(limits, list):
-        for entry in limits:
-            if not isinstance(entry, dict):
-                continue
-            window = entry.get("window")
-            minutes = 0.0
-            if isinstance(window, dict):
-                minutes = window_minutes(numeric(window.get("duration")), window.get("timeUnit"))
-            detail = entry.get("detail")
-            if not isinstance(detail, dict):
-                continue
-            used, total = used_total(detail)
-            if total <= 0:
-                continue
-            items.append({
-                "id": f"kimi-window-{int(minutes)}",
-                "name": translate(language, "window_quota", period=window_period(minutes, language)),
-                "used": used,
-                "limit": total,
-                "displayStyle": "percent",
-                "resetAt": parse_reset_time(detail.get("resetTime")),
-                "status": status_for(used, total),
-                "color": color_for(used, total),
-            })
-
-    # Weekly / period quota
-    usage = payload.get("usage")
-    if isinstance(usage, dict):
-        used, total = used_total(usage)
-        if total > 0:
-            items.append({
-                "id": "kimi-weekly",
-                "name": translate(language, "weekly_quota"),
-                "used": used,
-                "limit": total,
-                "displayStyle": "percent",
-                "resetAt": parse_reset_time(usage.get("resetTime")),
-                "status": status_for(used, total),
-                "color": color_for(used, total),
-            })
+    for key, item_id, label_key in USAGES:
+        entry = usages.get(key)
+        if not isinstance(entry, dict):
+            continue
+        ratio = used_ratio(entry.get("used_ratio"))
+        if ratio is None:
+            continue
+        # 响应只给出已用比例、没有绝对数值，按百分制输出；status/color 在插件内计算，故在此钳制。
+        used = ratio * 100
+        items.append({
+            "id": item_id,
+            "name": translate(language, label_key),
+            "used": used,
+            "limit": 100,
+            "displayStyle": "percent",
+            "resetAt": parse_reset_time(entry.get("reset_time")),
+            "status": status_for_pct(used),
+            "color": color_for_pct(used),
+        })
 
     return items
 

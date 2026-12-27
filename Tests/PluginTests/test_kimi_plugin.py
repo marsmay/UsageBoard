@@ -23,24 +23,18 @@ def load_plugin():
 
 plugin = load_plugin()
 
-# Legacy usage response including membership; current responses can omit user.
+# 当前 /usages 响应的 usages 每项只有 0…1 的 used_ratio 与可选 reset_time；保留旧版 user.membership 以验证其被忽略。
 FAKE_USAGE = {
     "user": {
         "userId": "test-user",
         "membership": {"level": "LEVEL_INTERMEDIATE"},
     },
-    "usage": {
-        "limit": "100",
-        "remaining": "40",
-        "resetTime": "2026-07-24T14:16:52Z",
+    "usages": {
+        "limit_5h": {"used_ratio": 0.01, "reset_time": "2026-07-17T19:16:52Z"},
+        "limit_7d": {"used_ratio": 0.5, "reset_time": "2026-07-24T14:16:52Z"},
+        "limit_month_total": {"used_ratio": 0.6, "reset_time": "2026-08-01T00:00:00Z"},
+        "limit_month_code": {"used_ratio": 0.95},
     },
-    "limits": [
-        {
-            "window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-            "detail": {"limit": "100", "used": "1", "remaining": "99", "resetTime": "2026-07-17T19:16:52Z"},
-        }
-    ],
-    "totalQuota": {"limit": "100", "remaining": "99"},
 }
 
 
@@ -87,19 +81,16 @@ class TestParseResetTime(unittest.TestCase):
             self.assertIsNone(plugin.parse_reset_time(value), repr(value))
 
     def test_bad_reset_time_does_not_break_other_items(self):
-        payload = {
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "min"},
-                 "detail": {"limit": "100", "used": "1", "resetTime": "2026-07-17T19:16:52"}}
-            ],
-            "usage": {"limit": "100", "remaining": "40", "resetTime": "2026-07-24T14:16:52Z"},
-        }
+        payload = {"usages": {
+            "limit_5h": {"used_ratio": 0.01, "reset_time": "2026-07-17T19:16:52"},
+            "limit_month_total": {"used_ratio": 0.6, "reset_time": "2026-08-01T00:00:00Z"},
+        }}
         items = plugin.build_items(payload, "zh-Hans", translate())
-        window = next(item for item in items if item["id"] == "kimi-window-300")
-        weekly = next(item for item in items if item["id"] == "kimi-weekly")
+        window = next(item for item in items if item["id"] == "kimi-5h")
+        monthly = next(item for item in items if item["id"] == "kimi-month-total")
         self.assertIsNone(window["resetAt"])
         self.assertEqual(window["used"], 1)
-        self.assertEqual(weekly["resetAt"], "2026-07-24T14:16:52Z")
+        self.assertEqual(monthly["resetAt"], "2026-08-01T00:00:00Z")
 
 
 class TestErrorFormat(unittest.TestCase):
@@ -125,82 +116,122 @@ class TestErrorFormat(unittest.TestCase):
         self.assertIn("error", output)
         self.assertNotIn("items", output)
 
+    def test_usages_without_valid_ratio_outputs_no_quota_error(self):
+        # used_ratio 缺失或非法的条目被省略；全部省略时按无配额数据处理，而不是输出成功的空列表。
+        payload = {"usages": {"limit_5h": {"reset_time": "2026-07-17T19:16:52Z"},
+                              "limit_month_total": {"used_ratio": "abc"}}}
+        output = run_main(["--usageboard-param", "API_KEY=fake"], fake_response=payload)
+        self.assertIn("error", output)
+        self.assertNotIn("items", output)
+
+
+class TestUsedRatio(unittest.TestCase):
+    """used_ratio 是 0…1 比例；缺失或非法时返回 None 以省略条目，真实的 0 保持有效。"""
+
+    def test_zero_is_valid(self):
+        self.assertEqual(plugin.used_ratio(0), 0)
+        self.assertEqual(plugin.used_ratio("0"), 0)
+
+    def test_accepts_numbers_and_numeric_strings(self):
+        self.assertEqual(plugin.used_ratio(0.25), 0.25)
+        self.assertEqual(plugin.used_ratio("0.25"), 0.25)
+
+    def test_missing_or_invalid_returns_none(self):
+        for value in (None, "abc", "", {}, [], float("nan"), float("inf"), "nan", "-inf"):
+            self.assertIsNone(plugin.used_ratio(value), repr(value))
+
+    def test_clamps_to_unit_interval(self):
+        self.assertEqual(plugin.used_ratio(-0.5), 0)
+        self.assertEqual(plugin.used_ratio(1.5), 1)
+
 
 class TestBuildItems(unittest.TestCase):
-    """build_items parses the 5-hour window, weekly quota, and total quota."""
+    """build_items 把 usages 的三项比例按展示顺序转为百分制项目。"""
 
-    def test_parses_window_and_weekly(self):
+    def test_parses_three_usages_in_order(self):
         items = plugin.build_items(FAKE_USAGE, "zh-Hans", translate())
-        self.assertEqual(len(items), 2)
+        self.assertEqual([item["id"] for item in items],
+                         ["kimi-5h", "kimi-month-total", "kimi-month-code"])
+        self.assertEqual([item["name"] for item in items],
+                         ["5 小时用量", "月总用量", "月 Code 用量"])
 
-        window = next(item for item in items if item["id"] == "kimi-window-300")
-        # detail.used="1" (explicit) → 1/100 = 1%: normal, blue
+        window, month_total, month_code = items
+        # used_ratio 0.01 → 1%：normal，blue
         self.assertEqual(window["used"], 1)
-        self.assertEqual(window["limit"], 100)
+        self.assertEqual(window["resetAt"], "2026-07-17T19:16:52Z")
         self.assertEqual(window["status"], "normal")
         self.assertEqual(window["color"], "blue")
-        self.assertIn("5 小时", window["name"])
-        self.assertEqual(window["resetAt"], "2026-07-17T19:16:52Z")
 
-        weekly = next(item for item in items if item["id"] == "kimi-weekly")
-        # limit 100 - remaining 40 = 60 → 60%: normal, yellow
-        self.assertEqual(weekly["used"], 60)
-        self.assertEqual(weekly["limit"], 100)
-        self.assertEqual(weekly["status"], "normal")
-        self.assertEqual(weekly["color"], "yellow")
-        self.assertEqual(weekly["resetAt"], "2026-07-24T14:16:52Z")
+        # used_ratio 0.6 → 60%：normal，yellow
+        self.assertEqual(month_total["used"], 60)
+        self.assertEqual(month_total["resetAt"], "2026-08-01T00:00:00Z")
+        self.assertEqual(month_total["status"], "normal")
+        self.assertEqual(month_total["color"], "yellow")
 
-    def test_prefers_detail_used_over_limit_minus_remaining(self):
-        payload = {
-            "limits": [
-                {"window": {"duration": 300}, "detail": {"limit": "100", "used": "5", "remaining": "90"}}
-            ]
-        }
-        items = plugin.build_items(payload, "zh-Hans", translate())
-        window = items[0]
-        # explicit used=5 wins over 100-90=10
-        self.assertEqual(window["used"], 5)
+        # used_ratio 0.95 → 95%：critical，red；未提供 reset_time 时省略
+        self.assertEqual(month_code["used"], 95)
+        self.assertIsNone(month_code["resetAt"])
+        self.assertEqual(month_code["status"], "critical")
+        self.assertEqual(month_code["color"], "red")
 
-    def test_falls_back_to_limit_minus_remaining_without_used(self):
-        payload = {
-            "limits": [
-                {"window": {"duration": 300}, "detail": {"limit": "100", "remaining": "30"}}
-            ]
-        }
-        items = plugin.build_items(payload, "zh-Hans", translate())
-        self.assertEqual(items[0]["used"], 70)
+        for item in items:
+            self.assertEqual(item["limit"], 100)
+            self.assertEqual(item["displayStyle"], "percent")
 
-    def test_null_used_does_not_mask_remaining_fallback(self):
-        # 服务端显式 "used": null 不得按 0 处理，需继续走 limit - remaining 回退。
-        payload = {
-            "limits": [
-                {"window": {"duration": 300}, "detail": {"limit": "100", "used": None, "remaining": "40"}}
-            ]
-        }
-        items = plugin.build_items(payload, "zh-Hans", translate())
-        self.assertEqual(items[0]["used"], 60)
-
-    def test_normalizes_window_timeunit_hour(self):
-        payload = {
-            "limits": [
-                {"window": {"duration": 5, "timeUnit": "TIME_UNIT_HOUR"},
-                 "detail": {"limit": "100", "used": "1", "remaining": "99"}}
-            ]
-        }
-        items = plugin.build_items(payload, "zh-Hans", translate())
-        # 5 hours normalized to 300 minutes → same id/label as the 300-minute window
-        self.assertEqual(items[0]["id"], "kimi-window-300")
-        self.assertIn("5 小时", items[0]["name"])
-
-    def test_english_window_label(self):
+    def test_english_labels(self):
         items = plugin.build_items(FAKE_USAGE, "en", translate())
-        window = next(item for item in items if item["id"] == "kimi-window-300")
-        self.assertIn("5 hours", window["name"])
+        self.assertEqual([item["name"] for item in items],
+                         ["5-hour usage", "Monthly total usage", "Monthly Code usage"])
 
-    def test_skips_zero_limit_window(self):
-        payload = {"limits": [{"window": {"duration": 300}, "detail": {"limit": 0, "remaining": 0}}]}
+    def test_ignores_limit_7d(self):
+        # 响应中的 limit_7d 不在展示范围内。
+        payload = {"usages": {"limit_7d": {"used_ratio": 0.5}}}
+        self.assertEqual(plugin.build_items(payload, "zh-Hans", translate()), [])
+
+    def test_ignores_legacy_limits_and_usage_fields(self):
+        # 旧版 limits/usage 结构不再读取，不与新结构混用，也不作为回退。
+        payload = {
+            "limits": [{"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
+                        "detail": {"limit": "100", "used": "1", "remaining": "99"}}],
+            "usage": {"limit": "100", "remaining": "40"},
+        }
+        self.assertEqual(plugin.build_items(payload, "zh-Hans", translate()), [])
+
+    def test_skips_entries_without_valid_ratio(self):
+        # used_ratio 缺失或非法的条目被省略；真实的 0 是有效用量，必须保留。
+        payload = {"usages": {
+            "limit_5h": {"used_ratio": 0},
+            "limit_month_total": {"reset_time": "2026-08-01T00:00:00Z"},
+            "limit_month_code": {"used_ratio": "abc"},
+        }}
         items = plugin.build_items(payload, "zh-Hans", translate())
-        self.assertEqual(items, [])
+        self.assertEqual([item["id"] for item in items], ["kimi-5h"])
+        self.assertEqual(items[0]["used"], 0)
+        self.assertEqual(items[0]["status"], "normal")
+
+    def test_null_ratio_skips_entry(self):
+        payload = {"usages": {"limit_5h": {"used_ratio": None}}}
+        self.assertEqual(plugin.build_items(payload, "zh-Hans", translate()), [])
+
+    def test_clamps_ratio_to_percent_bounds(self):
+        # 超出 0…1 的比例钳制到 0%/100%，使插件计算的 status/color 与 Core 钳制后的进度一致。
+        payload = {"usages": {"limit_5h": {"used_ratio": -0.2},
+                              "limit_month_total": {"used_ratio": 1.2}}}
+        low, high = plugin.build_items(payload, "zh-Hans", translate())
+        self.assertEqual((low["used"], low["status"], low["color"]), (0, "normal", "blue"))
+        self.assertEqual((high["used"], high["status"], high["color"]), (100, "critical", "red"))
+
+    def test_accepts_numeric_string_ratio(self):
+        payload = {"usages": {"limit_month_code": {"used_ratio": "0.83"}}}
+        items = plugin.build_items(payload, "zh-Hans", translate())
+        self.assertEqual(items[0]["used"], 83)
+        self.assertEqual(items[0]["status"], "warning")
+        self.assertEqual(items[0]["color"], "orange")
+
+    def test_missing_or_malformed_usages(self):
+        for payload in ({}, {"usages": None}, {"usages": []}, {"usages": "x"},
+                        {"usages": {"limit_5h": "0.5", "limit_month_total": None}}):
+            self.assertEqual(plugin.build_items(payload, "zh-Hans", translate()), [], repr(payload))
 
 
 class TestMainFlow(unittest.TestCase):
@@ -212,7 +243,7 @@ class TestMainFlow(unittest.TestCase):
         self.assertIn("schemaVersion", output)
         self.assertEqual(output["badge"], "Pro")
         self.assertEqual(output["badgeColor"], "blue")
-        self.assertEqual(len(output["items"]), 2)
+        self.assertEqual(len(output["items"]), 3)
 
     def test_configured_plans_set_badge_with_existing_colors(self):
         # FAKE_USAGE 携带旧版 user.membership 字段，验证响应中的会员等级被完全忽略。
@@ -223,7 +254,7 @@ class TestMainFlow(unittest.TestCase):
                                    "--usageboard-param", f"PLAN={plan}"], fake_response=FAKE_USAGE)
                 self.assertEqual(output["badge"], plan)
                 self.assertEqual(output["badgeColor"], color)
-                self.assertEqual(len(output["items"]), 2)
+                self.assertEqual(len(output["items"]), 3)
 
     def test_invalid_configured_plan_omits_badge(self):
         # 旧版套餐名（Andante/Adagio 等）与未知值均视为无效，直接省略徽标。
@@ -249,17 +280,16 @@ class TestMainFlow(unittest.TestCase):
     def test_response_membership_level_is_ignored(self):
         # 旧版响应即使携带有效 user.membership.level 也不再产生徽标，套餐仅来自手动配置。
         output = run_main(["--usageboard-param", "API_KEY=fake"], fake_response=FAKE_USAGE)
-        self.assertEqual(len(output["items"]), 2)
+        self.assertEqual(len(output["items"]), 3)
         self.assertNotIn("badge", output)
         self.assertNotIn("badgeColor", output)
 
     def test_current_usage_response_without_user_keeps_quotas_without_guessing_plan(self):
         payload = dict(FAKE_USAGE)
         del payload["user"]
-        payload["usages"] = {"limit_5h": {"used_ratio": 0}, "limit_7d": {"used_ratio": 0.5}}
         payload["booster_wallet"] = {"balance": {"subscriptionId": "not-a-plan"}}
         output = run_main(["--usageboard-param", "API_KEY=fake"], fake_response=payload)
-        self.assertEqual(len(output["items"]), 2)
+        self.assertEqual(len(output["items"]), 3)
         self.assertNotIn("badge", output)
         self.assertNotIn("badgeColor", output)
 
